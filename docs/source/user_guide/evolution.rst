@@ -257,6 +257,9 @@ Following time constraints have to be met for a valid configuration:
 - ``time_range`` must be within ``evolution_time``
 - At least one ``inv_year`` must be within ``time_range``
 - At least one ``inv_year`` must be within ``evolution_time``
+- If multiple inventories overlap with ``time_range``, ``time_range`` first
+  and last year **must** be inventory years (for a single inventory,
+  ``time_range`` may extend beyond ``inv_year``)
 
 Following inventories are considered during simulation:
 

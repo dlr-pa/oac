@@ -116,7 +116,8 @@ def _check_evolution_time_constraints(
         IndexError: if no inv_year is within evolution_time, for
             evolution_type = "norm" or "scaling"
         IndexError: if time_range first and last year are not in inv_years,
-            for evolution_type = "scaling"
+            for evolution_type = "scaling", or for evolution_type = "norm"
+            when multiple inventories are used
         ValueError: if evolution_type is not "norm", "scaling" or False
     """
     evolution_type = get_evolution_type(config)
@@ -153,12 +154,24 @@ def _check_evolution_time_constraints(
     else:
         raise ValueError("evolution_type must be either 'scaling', 'norm' or False.")
 
-    # evolution_type = "scaling"
-    # Check time constraint: time_range first and last year must be inventory years
-    if evolution_type == "scaling" and (
-        time_range[0] not in inv_years or time_range[-1] not in inv_years
-    ):
-        raise IndexError("time_range first and last year must be inventory years!")
+    # Check time constraint: time_range first and last year must be inventory
+    # years for scaling, and for normalization when multiple inventories are
+    # used (single-inventory normalization may extend beyond inv_years).
+    if (
+        evolution_type == "scaling" or (evolution_type == "norm" and len(inv_years) > 1)
+    ) and (time_range[0] not in inv_years or time_range[-1] not in inv_years):
+        msg_by_type = {
+            "norm": (
+                "For normalization with multiple inventories, "
+                "time_range first and last year must be inventory years!"
+            ),
+        }
+        raise IndexError(
+            msg_by_type.get(
+                str(evolution_type),
+                "time_range first and last year must be inventory years!",
+            )
+        )
 
 
 def open_inventories(config: dict, base: bool = False) -> dict:
@@ -176,7 +189,8 @@ def open_inventories(config: dict, base: bool = False) -> dict:
         IndexError: if no inv_year is within evolution_time,
             for evolution_type = "norm" or "scaling"
         IndexError: if time_range first and last year are not in inv_years,
-            for evolution_type = "scaling"
+            for evolution_type = "scaling", or for evolution_type = "norm"
+            when multiple inventories are used
 
     Returns:
         dict: Dictionary of xarray Datasets, keys are years of input inventories

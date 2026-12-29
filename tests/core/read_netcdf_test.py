@@ -1,6 +1,8 @@
 """Provides tests for module read_netcdf."""
 
+import logging
 import os
+from pathlib import Path
 
 import pytest
 import xarray as xr
@@ -205,3 +207,175 @@ class TestSplitInventoryByAircraft:
         config = {"species": {"out": ["cont"]}, "aircraft": {"types": []}}
         with pytest.raises(ValueError, match="No ac data variable"):
             read_netcdf.split_inventory_by_aircraft(config, inv_dict_no_ac)
+
+
+def _write_test_inventories(tmp_path: Path, years: list[int]) -> list[str]:
+    """Write minimal test emission inventories for given years into tmp_path.
+
+    Args:
+        tmp_path (Path): Temporary directory for netCDF files.
+        years (list[int]): Inventory years to create.
+
+    Returns:
+        list[str]: Filenames of the created netCDF inventory files.
+    """
+    files = []
+    for year in years:
+        fname = f"inv_{year}.nc"
+        create_test_inv(year=year, size=10).to_netcdf(tmp_path / fname)
+        files.append(fname)
+    return files
+
+
+def _write_test_evolution(
+    tmp_path: Path, evo_type: str, start: int = 2000, end: int = 2070
+) -> str:
+    """Write a minimal evolution netCDF file of type 'norm' or 'scaling'.
+
+    Args:
+        tmp_path (Path): Temporary directory for the netCDF file.
+        evo_type (str): Evolution type attribute ("norm" or "scaling").
+        start (int): First year in evolution time coordinate.
+        end (int): Last year (inclusive) in evolution time coordinate.
+
+    Returns:
+        str: Filename of the created evolution file.
+    """
+    years = [start, end]
+    if evo_type == "norm":
+        ds = xr.Dataset(
+            {"fuel": ("time", [100.0, 200.0], {"units": "Tg"})},
+            coords={"time": years},
+            attrs={"Type": "norm"},
+        )
+    else:
+        ds = xr.Dataset(
+            {"scaling": ("time", [1.0, 2.0])},
+            coords={"time": years},
+            attrs={"Type": "scaling"},
+        )
+    fname = f"evo_{evo_type}.nc"
+    ds.to_netcdf(tmp_path / fname)
+    return fname
+
+
+class TestOpenInventoriesTimeConstraints:
+    """Tests time-range constraints enforced by open_inventories(config)."""
+
+    @staticmethod
+    def _build_config(
+        tmp_path: Path,
+        inv_files: list[str],
+        time_range: list[int],
+        evo_file: str | None = None,
+    ) -> dict:
+        """Build a minimal config dict for open_inventories.
+
+        Args:
+            tmp_path (Path): Directory holding inventory and evolution files.
+            inv_files (list[str]): Inventory filenames.
+            time_range (list[int]): Simulation ``[start, end, step]`` range.
+            evo_file (str or None): Optional evolution filename.
+
+        Returns:
+            dict: Configuration dictionary suitable for open_inventories.
+        """
+        time_cfg: dict = {"dir": str(tmp_path), "range": time_range}
+        if evo_file is not None:
+            time_cfg["file"] = evo_file
+        return {
+            "species": {"inv": ["CO2"], "out": ["CO2"]},
+            "inventories": {"dir": str(tmp_path), "files": inv_files},
+            "time": time_cfg,
+        }
+
+    @pytest.mark.parametrize(
+        "time_range",
+        [
+            [2010, 2021, 1],
+            [2020, 2031, 1],
+            [2010, 2031, 1],
+        ],
+    )
+    def test_norm_single_inventory_extends_beyond_inv_year(
+        self, tmp_path: Path, time_range: list[int]
+    ):
+        """Single-inventory normalization allows time_range beyond inv_year."""
+        inv_files = _write_test_inventories(tmp_path, [2020])
+        evo_file = _write_test_evolution(tmp_path, "norm")
+        config = self._build_config(tmp_path, inv_files, time_range, evo_file)
+        inv_dict = read_netcdf.open_inventories(config)
+        assert list(inv_dict.keys()) == [2020]
+
+    def test_norm_multiple_inventories_exact_bounds(self, tmp_path: Path):
+        """Multi-inventory normalization passes when endpoints are inv_years."""
+        inv_files = _write_test_inventories(tmp_path, [2020, 2050])
+        evo_file = _write_test_evolution(tmp_path, "norm")
+        config = self._build_config(tmp_path, inv_files, [2020, 2051, 1], evo_file)
+        inv_dict = read_netcdf.open_inventories(config)
+        assert list(inv_dict.keys()) == [2020, 2050]
+
+    def test_norm_multiple_inventories_subset_exact_bounds(self, tmp_path: Path):
+        """Multi-inventory normalization passes when overlapping subset bounds match."""
+        inv_files = _write_test_inventories(tmp_path, [2020, 2030, 2050])
+        evo_file = _write_test_evolution(tmp_path, "norm")
+        config = self._build_config(tmp_path, inv_files, [2020, 2031, 1], evo_file)
+        inv_dict = read_netcdf.open_inventories(config)
+        assert list(inv_dict.keys()) == [2020, 2030]
+
+    def test_norm_single_overlapping_inventory_allowed(self, tmp_path: Path):
+        """When only one configured inventory overlaps time_range, norm is allowed."""
+        inv_files = _write_test_inventories(tmp_path, [2020, 2050])
+        evo_file = _write_test_evolution(tmp_path, "norm")
+        config = self._build_config(tmp_path, inv_files, [2010, 2031, 1], evo_file)
+        inv_dict = read_netcdf.open_inventories(config)
+        assert list(inv_dict.keys()) == [2020]
+
+    @pytest.mark.parametrize(
+        "time_range",
+        [
+            [2010, 2051, 1],
+            [2020, 2061, 1],
+            [2010, 2061, 1],
+        ],
+    )
+    def test_norm_multiple_inventories_outside_bounds_raises(
+        self, tmp_path: Path, time_range: list[int]
+    ):
+        """Multi-inventory normalization raises IndexError beyond inventory range."""
+        inv_files = _write_test_inventories(tmp_path, [2020, 2050])
+        evo_file = _write_test_evolution(tmp_path, "norm")
+        config = self._build_config(tmp_path, inv_files, time_range, evo_file)
+        with pytest.raises(
+            IndexError, match="time_range first and last year must be inventory years"
+        ):
+            read_netcdf.open_inventories(config)
+
+    def test_scaling_single_inventory_outside_bounds_still_raises(self, tmp_path: Path):
+        """Scaling still requires endpoint inventory years even for one inventory."""
+        inv_files = _write_test_inventories(tmp_path, [2020])
+        evo_file = _write_test_evolution(tmp_path, "scaling")
+        config = self._build_config(tmp_path, inv_files, [2010, 2031, 1], evo_file)
+        with pytest.raises(
+            IndexError, match="time_range first and last year must be inventory years"
+        ):
+            read_netcdf.open_inventories(config)
+
+    def test_scaling_multiple_inventories_exact_bounds(self, tmp_path: Path):
+        """Scaling succeeds when first and last years of time_range match inv_years."""
+        inv_files = _write_test_inventories(tmp_path, [2020, 2050])
+        evo_file = _write_test_evolution(tmp_path, "scaling")
+        config = self._build_config(tmp_path, inv_files, [2020, 2051, 1], evo_file)
+        inv_dict = read_netcdf.open_inventories(config)
+        assert list(inv_dict.keys()) == [2020, 2050]
+
+    def test_no_evolution_outside_bounds_warns(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ):
+        """Without evolution file, extending beyond inventories logs a warning."""
+        inv_files = _write_test_inventories(tmp_path, [2020, 2050])
+        config = self._build_config(tmp_path, inv_files, [2010, 2061, 1])
+        with caplog.at_level(logging.WARNING):
+            inv_dict = read_netcdf.open_inventories(config)
+        assert list(inv_dict.keys()) == [2020, 2050]
+        assert "partly outside interval of inventories" in caplog.text
