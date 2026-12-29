@@ -33,6 +33,10 @@ authors:
     email: Volker.Grewe@dlr.de
     affiliation: German Aerospace Center (DLR)
     orcid: 'https://orcid.org/0000-0002-8012-6783'
+  - given-names: Junhao
+    family-names: Chen
+    email: junhao-c24@mails.tsinghua.edu.cn
+    affiliation: SIGS, Tsinghua University
 abstract: >-
   OpenAirClim is a model for simplified evaluation of the
   approximate chemistry-climate impact of air traffic

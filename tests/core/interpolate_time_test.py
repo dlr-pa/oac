@@ -324,3 +324,116 @@ class TestScaleInv:
         scale_dict = {"invalid_key": np.array([1.0, 2.0])}
         with pytest.raises(KeyError):
             inttm.scale_inv(inv_dict, scale_dict)
+
+
+class TestApplyNorm:
+    """Tests function apply_norm(config, val_dict, inv_dict)."""
+
+    @staticmethod
+    def _make_inv(year: int, fuel_val: float, co2_val: float) -> xr.Dataset:
+        """Create a minimal deterministic inventory Dataset.
+
+        Args:
+            year (int): Inventory year attribute.
+            fuel_val (float): Total fuel [kg].
+            co2_val (float): Total CO2 emissions [kg].
+
+        Returns:
+            xarray.Dataset: Single-point inventory dataset.
+        """
+        return xr.Dataset(
+            {
+                "lon": ("index", [10.0]),
+                "lat": ("index", [50.0]),
+                "plev": ("index", [250.0]),
+                "fuel": ("index", [fuel_val], {"units": "kg"}),
+                "CO2": ("index", [co2_val], {"units": "kg"}),
+            },
+            coords={"index": [0]},
+            attrs={"Inventory_Year": year},
+        )
+
+    @staticmethod
+    def _write_norm_config(tmp_path: Path, time_range: list[int]) -> dict:
+        """Write a normalization evolution file and build its config dict.
+
+        Args:
+            tmp_path (Path): Temporary directory for the evolution netCDF file.
+            time_range (list[int]): Simulation ``[start, end, step]`` range.
+
+        Returns:
+            dict: Configuration dictionary pointing to the evolution file.
+        """
+        evo = xr.Dataset(
+            {"fuel": ("time", [50.0, 100.0, 200.0], {"units": "kg"})},
+            coords={"time": [1990, 2020, 2060]},
+            attrs={"Type": "norm"},
+        )
+        evo.to_netcdf(tmp_path / "evo_norm.nc")
+        return {
+            "species": {"inv": ["CO2"]},
+            "time": {
+                "dir": str(tmp_path),
+                "file": "evo_norm.nc",
+                "range": time_range,
+            },
+        }
+
+    @pytest.mark.parametrize(
+        "time_range",
+        [
+            [1990, 2051, 1],
+            [2020, 2061, 1],
+            [1990, 2061, 1],
+        ],
+    )
+    def test_multiple_inventories_outside_bounds_raises(
+        self, tmp_path: Path, time_range: list[int]
+    ):
+        """Multi-inventory normalization raises instead of extrapolating to zero.
+
+        With fuel=10 in 2020 and fuel=20 in 2050, linear extrapolation to 1990
+        would hit 0.0 and trigger a divide-by-zero error in calc_norm.
+        """
+        config = self._write_norm_config(tmp_path, time_range)
+        inv_dict = {
+            2020: self._make_inv(2020, fuel_val=10.0, co2_val=30.0),
+            2050: self._make_inv(2050, fuel_val=20.0, co2_val=60.0),
+        }
+        val_dict = {"CO2": np.array([30.0, 60.0])}
+        with pytest.raises(
+            IndexError, match="time_range first and last year must be inventory years"
+        ):
+            inttm.apply_norm(config, val_dict, inv_dict)
+        with pytest.raises(
+            IndexError, match="time_range first and last year must be inventory years"
+        ):
+            inttm.apply_evolution(config, val_dict, inv_dict)
+
+    def test_multiple_inventories_within_bounds(self, tmp_path: Path):
+        """Multi-inventory normalization succeeds when endpoints are inv_years."""
+        config = self._write_norm_config(tmp_path, [2020, 2051, 1])
+        inv_dict = {
+            2020: self._make_inv(2020, fuel_val=10.0, co2_val=30.0),
+            2050: self._make_inv(2050, fuel_val=20.0, co2_val=60.0),
+        }
+        val_dict = {"CO2": np.array([30.0, 60.0])}
+        time_range, out_dict = inttm.apply_norm(config, val_dict, inv_dict)
+        # Constant EI_CO2 = 3.0 -> normalized CO2 = 3.0 * evo_fuel
+        expected_evo_fuel = np.interp(
+            time_range, [1990, 2020, 2060], [50.0, 100.0, 200.0]
+        )
+        assert np.all(np.isfinite(out_dict["CO2"]))
+        np.testing.assert_allclose(out_dict["CO2"], 3.0 * expected_evo_fuel)
+
+    def test_single_inventory_extends_beyond_inv_year(self, tmp_path: Path):
+        """Single-inventory normalization still works beyond the inventory year."""
+        config = self._write_norm_config(tmp_path, [1990, 2061, 1])
+        inv_dict = {2020: self._make_inv(2020, fuel_val=10.0, co2_val=30.0)}
+        val_dict = {"CO2": np.array([30.0])}
+        time_range, out_dict = inttm.apply_norm(config, val_dict, inv_dict)
+        expected_evo_fuel = np.interp(
+            time_range, [1990, 2020, 2060], [50.0, 100.0, 200.0]
+        )
+        assert np.all(np.isfinite(out_dict["CO2"]))
+        np.testing.assert_allclose(out_dict["CO2"], 3.0 * expected_evo_fuel)

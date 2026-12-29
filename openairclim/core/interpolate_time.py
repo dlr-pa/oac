@@ -148,8 +148,11 @@ def apply_evolution(
             input inventories
         inventories_adjusted (bool): True if inventories have been adjusted beforehand
             through adjust_inventories(config, inv_dict), defaults to False
+
     Raises:
         ValueError: if no valid evolution_type in evolution file
+        IndexError: if evolution_type is "norm" with multiple inventories and
+            time_range first and last year are not inventory years
 
     Returns:
         numpy.ndarray, dict: time_range and normalized/scaled/unmodified
@@ -236,6 +239,10 @@ def apply_norm(config: dict, val_dict: dict, inv_dict: dict) -> tuple[np.ndarray
         inv_dict (dict): Dictionary of xarray Datasets, keys are years of
             input inventories
 
+    Raises:
+        IndexError: if multiple inventories are used and time_range first and
+            last year are not inventory years
+
     Returns:
         numpy.ndarray, dict: time_range and normalized dictionary
     """
@@ -253,13 +260,25 @@ def apply_norm(config: dict, val_dict: dict, inv_dict: dict) -> tuple[np.ndarray
     # Interpolate emission indices from inventories over time_range
     # {"fuel": np.ndarray, "EI_CO2": np.ndarray, ..}
     inv_years = np.array(list(inv_dict.keys()))
-    # TODO Check bounds, extrapolate
+    # Extrapolating multiple inventories can drive interpolated emission
+    # indices through zero and cause divide-by-zero errors in calc_norm.
+    # Only single-inventory normalization (constant repeat) is allowed
+    # beyond the inventory year range.
+    multiple_invs = len(inv_years) > 1
+    if multiple_invs and (
+        _time_range[0] not in inv_years or _time_range[-1] not in inv_years
+    ):
+        raise IndexError(
+            "For normalization with multiple inventories, "
+            "time_range first and last year must be inventory years!"
+        )
+    fill_val: float | None = np.nan if multiple_invs else None
     time_range, ei_inv_interp_dict = interp_linear(
         config,
         inv_years,
         ei_inv_dict,
-        bounds_error=False,
-        fill_value=None,
+        bounds_error=multiple_invs,
+        fill_value=fill_val,
     )
     # Calculate normalization factors, over time_range
     norm_dict = calc_norm(evo_interp_dict, ei_inv_interp_dict)
@@ -269,8 +288,8 @@ def apply_norm(config: dict, val_dict: dict, inv_dict: dict) -> tuple[np.ndarray
         config,
         inv_years,
         val_dict,
-        bounds_error=False,
-        fill_value=None,
+        bounds_error=multiple_invs,
+        fill_value=fill_val,
     )
     # Apply normalization factors to interp_dict
     for spec, series_arr in interp_dict.items():
